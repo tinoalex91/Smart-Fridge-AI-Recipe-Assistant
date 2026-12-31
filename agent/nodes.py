@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 
-from agent.state import AgentState, TurnRequest
+from agent.state import AgentState, MessageReading, TurnRequest
 from agent.tools import (
     PLANNER_TOOLS, analyse_fridge_image, calculate_ingredient_match, calculate_recipe_time,
     search_recipes, suggest_substitutions,
@@ -25,7 +25,7 @@ from models.llm import call_structured, call_with_tools, stream_text
 from prompts.system_prompt import INTERPRET_PROMPT, PLANNER_PROMPT, STYLE_RULES, SYSTEM_PROMPT
 from services.errors import AgentError, classify_error
 from services.ingredient_extractor import Ingredient, normalise, user_ingredient
-from services.recipe_matcher import conflicts, forbidden_terms, mentions
+from services.recipe_matcher import conflicts, difficulty_of, forbidden_terms, mentions
 from services.uploads import discard_upload, is_allowed, save_upload
 
 Update = dict[str, Any]
@@ -104,6 +104,27 @@ def _stated_diets(lowered: str) -> list[str]:
     return diets
 
 
+def _listed_edit(text: str) -> TurnRequest | None:
+    """Read "Remove: milk, butter. Add: paneer." directly. The web page sends edits in this form."""
+    found = re.fullmatch(r"(?:Remove:([^.:]{1,600})\.)?\s?(?:Add:([^.:]{1,600})\.)?", text.strip())
+    if not text.strip() or not found:
+        return None
+    removed, added = ([name.strip() for name in (group or "").split(",") if name.strip()][:30] for group in found.groups())
+    return TurnRequest(intent="update_inventory", add_ingredients=added, remove_ingredients=removed)
+
+
+def _wishes(request: TurnRequest, lowered: str) -> None:
+    """Record wishes that shape the search but are neither a diet nor an ingredient."""
+    request.styles = list(dict.fromkeys(
+        re.findall(r"\b(healthy|high[- ]protein|low[- ]carb|low[- ]calorie|spicy|kid[- ]friendly|one[- ]pot|quick)\b", lowered)))
+    limit = re.search(r"\b(\d{1,3})\s*-?\s*min(?:ute)?s?\b", lowered)
+    if limit and int(limit.group(1)) >= 5:
+        request.max_minutes = int(limit.group(1))
+        request.styles.append(f"under {request.max_minutes} minutes")
+    request.wants_different = bool(re.search(
+        r"\b(?:another|different|something else|(?:other|more|new) (?:recipe|idea|option|dish)e?s?)\b", lowered))
+
+
 def refine_request(request: TurnRequest, text: str, state: AgentState) -> TurnRequest:
     """Correct the model's reading with rules for cases where a wrong guess would be costly."""
     lowered = text.lower().strip()
@@ -132,6 +153,8 @@ def refine_request(request: TurnRequest, text: str, state: AgentState) -> TurnRe
     meal = re.search(r"\b(breakfast|lunch|dinner|snack)s?\b", lowered)
     request.meal_type = meal.group(1) if meal else ""  # type: ignore[assignment]
 
+    _wishes(request, lowered)
+
     swap = re.search(
         r"\b(?:replace|substitute|swap)\s+(?:the\s+)?([a-z ]+?)\s+(?:with|for|by)\b"
         r"|\b(?:substitute|replacement|alternative)s?\s+(?:for|to)\s+(?:the\s+)?([a-z ]+)"
@@ -142,6 +165,8 @@ def refine_request(request: TurnRequest, text: str, state: AgentState) -> TurnRe
         request.intent = "substitution"
         request.substitute_for = next(group for group in swap.groups() if group).strip()
         request.add_ingredients = []
+    elif request.wants_different and recipes and not number:
+        request.intent = "suggest_recipes"
     elif number and recipes and request.intent != "general":
         request.intent, request.recipe_number = "show_recipe", number
     elif request.intent == "show_recipe":
@@ -183,7 +208,7 @@ async def _interpret(text: str, state: AgentState) -> TurnRequest:
         r"(?:[ ,]+(?:please|thanks|that'?s (?:right|correct)|looks? good|go ahead))*[.! ]*", text.strip(), re.I,
     ):
         return TurnRequest(intent="confirm_inventory")
-    plain_list = _plain_list(text)
+    plain_list = _listed_edit(text) or _plain_list(text)
     if plain_list:
         return refine_request(plain_list, text, state)
     context = "\n".join([
@@ -193,10 +218,11 @@ async def _interpret(text: str, state: AgentState) -> TurnRequest:
         f"Waiting for the user to check a detected list: {'yes' if state.get('awaiting_confirmation') else 'no'}",
     ])
     try:
-        request = await call_structured(
+        reading = await call_structured(
             [SystemMessage(INTERPRET_PROMPT), HumanMessage(f"{context}\n\nUser message:\n{text}")],
-            TurnRequest, run_name="interpret_request",
+            MessageReading, run_name="interpret_request",
         )
+        request = TurnRequest(**reading.model_dump())
     except AgentError:
         request = _fallback_request(text)
     return refine_request(request, text, state)
@@ -230,6 +256,7 @@ async def input_router(state: AgentState, config: RunnableConfig) -> Update:
     update["image_path"] = image_path
     text = update["user_request"]
     if text and text != "(photo uploaded)":
+        _progress("Understanding your message...")
         request = await _interpret(text, state)
         update["request"] = request.model_dump()
         # Saved here because some requests go straight to the reply.
@@ -246,7 +273,7 @@ async def input_router(state: AgentState, config: RunnableConfig) -> Update:
 
 async def image_analyzer(state: AgentState) -> Update:
     """Run the vision tool. The photo reference is cleared once it has been dealt with."""
-    _progress("Looking at your photo...")
+    _progress("Analyzing your photo...")
     try:
         detection = await analyse_fridge_image.ainvoke({"image_path": state["image_path"]})
     except Exception as error:
@@ -270,6 +297,19 @@ def _merge(current: list[dict[str, Any]], new: list[Ingredient]) -> list[dict[st
     return list(merged.values())
 
 
+def _with_pending(request: TurnRequest, pending: dict[str, Any] | None) -> TurnRequest:
+    """Fill gaps in a new request from one that was waiting for ingredients."""
+    if not pending:
+        return request
+    waiting = TurnRequest.model_validate(pending)
+    return request.model_copy(update={
+        "intent": "suggest_recipes", "meal_type": request.meal_type or waiting.meal_type,
+        "cuisine": request.cuisine or waiting.cuisine, "styles": request.styles or waiting.styles,
+        "max_minutes": request.max_minutes or waiting.max_minutes,
+        "exclude_ingredients": request.exclude_ingredients or waiting.exclude_ingredients,
+    })
+
+
 async def ingredient_validator(state: AgentState) -> Update:
     """Apply additions, removals and confirmation, and decide which ingredients may be used."""
     request = TurnRequest.model_validate(state["request"])
@@ -289,7 +329,7 @@ async def ingredient_validator(state: AgentState) -> Update:
     if came_from_photo:
         # Detections are never used for recipes until the user has checked them.
         if request.intent == "suggest_recipes" or request.meal_type:
-            pending = {**request.model_dump(), "intent": "suggest_recipes", "add_ingredients": [], "remove_ingredients": []}
+            pending = {**_with_pending(request, pending).model_dump(), "intent": "suggest_recipes", "add_ingredients": [], "remove_ingredients": []}
     elif awaiting and (request.intent == "confirm_inventory" or request.add_ingredients or request.remove_ingredients):
         # A correction accepts the rest of the list. Uncertain items count only when named.
         already_typed = [Ingredient(**item) for item in confirmed]
@@ -299,6 +339,8 @@ async def ingredient_validator(state: AgentState) -> Update:
         pending = None
     elif awaiting and request.intent == "suggest_recipes":
         pending = request.model_dump()
+    elif not awaiting and pending and request.add_ingredients:
+        request, pending = _with_pending(request, pending), None
 
     update: Update = {
         "current_step": "ingredient_validator", "request": request.model_dump(), "pending_request": pending,
@@ -307,6 +349,8 @@ async def ingredient_validator(state: AgentState) -> Update:
         "awaiting_confirmation": awaiting,
     }
     if not awaiting and not confirmed and request.intent != "substitution":
+        if request.intent == "suggest_recipes":
+            update["pending_request"] = request.model_dump()
         update |= _failure(AgentError(
             "empty_inventory",
             "I don't have any ingredients to work with yet. Upload a photo of your fridge or tell me what you have.",
@@ -337,7 +381,8 @@ async def ingredient_confirmation(state: AgentState) -> Update:
     parts.append("Is that right? Reply \"yes\", or tell me what to add or remove. "
                  "The percentages are the model's estimates, and I can't judge freshness from a photo.")
     text = "\n\n".join(parts)
-    get_stream_writer()({"type": "token", "text": text})
+    # `part` lets the web page show this as a card instead of text.
+    get_stream_writer()({"type": "token", "text": text, "part": "ingredients"})
     return {"current_step": "ingredient_confirmation", "messages": [AIMessage(text)]}
 
 
@@ -358,6 +403,7 @@ def _search_arguments(proposed: dict[str, Any], state: AgentState) -> dict[str, 
     return {
         "ingredients": chosen or allowed, "meal_type": request["meal_type"], "cuisine": request["cuisine"],
         "dietary": state.get("dietary_preferences") or [], "excluded": excluded,
+        "styles": request["styles"],
     }
 
 
@@ -402,7 +448,7 @@ async def recipe_planner(state: AgentState) -> Update:
 
     if call and call["name"] == search_recipes.name:
         message = _tool_request(search_recipes.name, _search_arguments(call["args"], state))
-    elif stored and not state.get("search_attempts") and not request["meal_type"]:
+    elif stored and not scratchpad and not state.get("search_attempts") and not request["meal_type"] and not request["styles"]:
         message = AIMessage("DONE")
     else:
         # Suggestions must come from a cited page, so a search is needed when none are stored.
@@ -456,8 +502,12 @@ async def recipe_evaluator(state: AgentState) -> Update:
     request = state["request"]
     available = state["available_ingredients"]
     blocked = forbidden_terms(state.get("dietary_preferences") or [], request["exclude_ingredients"])
+    seen = set(state.get("shown_recipe_urls") or [])
+    limit = request["max_minutes"]
     ranked = []
     for recipe in state.get("recipe_search_results") or []:
+        if request["wants_different"] and recipe["url"] in seen:
+            continue
         # Without a readable list neither the match nor the user's diet can be checked.
         if not recipe["ingredients"] or conflicts([recipe["title"], *recipe["ingredients"]], blocked):
             continue
@@ -465,9 +515,12 @@ async def recipe_evaluator(state: AgentState) -> Update:
             {"recipe_ingredients": recipe["ingredients"], "available_ingredients": available})
         time = await calculate_recipe_time.ainvoke(
             {key: recipe[key] for key in ("prep_minutes", "cook_minutes", "total_minutes")})
-        if match["coverage"] < MIN_COVERAGE:
+        if match["coverage"] < MIN_COVERAGE or (limit and (time["total_minutes"] or 0) > limit):
             continue
         score = 0.5 * match["coverage"] + 0.4 * match["inventory_use"] + 0.1 * recipe["has_instructions"]
+        if limit and time["total_minutes"] is None:
+            # The page may still fit the limit, but recipes known to fit come first.
+            score -= 0.5
         ranked.append((score, {**recipe, "match": match, "time": time}))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     chosen = [recipe for _, recipe in ranked[: settings.max_recommendations]]
@@ -476,6 +529,7 @@ async def recipe_evaluator(state: AgentState) -> Update:
         scratchpad.append(HumanMessage("None of those recipes suit the ingredients and constraints. Search differently."))
     return {
         "current_step": "recipe_evaluator", "recommended_recipes": chosen, "scratchpad": scratchpad,
+        "shown_recipe_urls": list(dict.fromkeys([*(state.get("shown_recipe_urls") or []), *(recipe["url"] for recipe in chosen)])),
         "selected_recipe": 0, "missing_ingredients": chosen[0]["match"]["missing"] if chosen else [],
     }
 
@@ -513,11 +567,8 @@ def _facts(recipe: dict[str, Any]) -> list[str]:
         facts.append(f"Total {recipe['time']['total_minutes']} min")
     if not facts:
         facts.append("Time not stated")
-    if recipe["difficulty"]:
-        facts.append(f"Difficulty: {recipe['difficulty']}")
-    else:
-        size = len(recipe["ingredients"])
-        facts.append(f"Difficulty: {'easy' if size <= 10 else 'medium'} (my estimate from {size} ingredients)")
+    difficulty, is_estimate = difficulty_of(recipe)
+    facts.append(f"Difficulty: {difficulty}" + (f" (my estimate from {len(recipe['ingredients'])} ingredients)" if is_estimate else ""))
     facts.append(f"Serves {recipe['servings']}" if recipe["servings"] else "Servings not stated")
     return facts
 
@@ -628,14 +679,13 @@ def _plan_reply(state: AgentState) -> tuple[str, str | None, str]:
             return ("I searched but didn't find a recipe that fits your ingredients and preferences well. "
                     "Could you tell me a few more ingredients you have, or relax one of the limits?"), None, ""
         best = recipes[0]
-        cards = "\n\n".join(_recipe_card(i, recipe) for i, recipe in enumerate(recipes, 1))
         return "", (
             f"The user asked: {state['user_request'] or 'What can I cook?'}\nAvailable ingredients: {available}\n"
             f"Best match: {best['title']}. It uses {', '.join(best['match']['matched'])}. It also needs "
             f"{', '.join(best['match']['missing']) or 'nothing else'}.\n"
             "In one or two sentences, say which recipe you would pick and why it suits these ingredients. "
             "A full list follows automatically, so do not list recipes or steps."), (
-            f"\n\n{cards}{_preference_note(state)}\n\nWould you like the full steps for one of these, or a swap for something you're missing?")
+            f"{_preference_note(state)}\n\nWould you like the full steps for one of these, or a swap for something you're missing?")
     if intent in ("update_inventory", "confirm_inventory", "show_inventory"):
         if state.get("available_ingredients"):
             return f"Your ingredients: {available}.\n\nWould you like recipe ideas for these?", None, ""
@@ -651,16 +701,17 @@ def _plan_reply(state: AgentState) -> tuple[str, str | None, str]:
 
 async def response_generator(state: AgentState) -> Update:
     """RESPOND: stream the answer and store it as one message."""
+    _progress("Preparing your answer...")
     writer = get_stream_writer()
     before, prompt, after = _plan_reply(state)
     parts: list[str] = []
     allowed = {recipe["url"] for recipe in state.get("recommended_recipes") or []}
 
-    def emit(text: str) -> None:
+    def emit(text: str, part: str = "") -> None:
         text = _remove_unknown_links(text, allowed)
         if text:
             parts.append(text)
-            writer({"type": "token", "text": text})
+            writer({"type": "token", "text": text, **({"part": part} if part else {})})
 
     emit(before)
     if prompt:
@@ -668,10 +719,13 @@ async def response_generator(state: AgentState) -> Update:
         conversation = [SystemMessage(SYSTEM_PROMPT + "\n" + STYLE_RULES), *history, HumanMessage(prompt)]
         try:
             async for text in _whole_words(stream_text(conversation, run_name="write_reply")):
-                emit(text)
+                emit(text, "steps" if state["request"]["intent"] == "show_recipe" else "")
         except AgentError as error:
             # The fixed facts are still useful when the wording around them could not be written.
             emit(f"{error.message} " + ("Here is what I found:" if after else "Please try again."))
+    if state["request"]["intent"] == "suggest_recipes" and not state.get("error_kind") and state.get("recommended_recipes"):
+        cards = "\n\n".join(_recipe_card(i, recipe) for i, recipe in enumerate(state["recommended_recipes"], 1))
+        emit(f"\n\n{cards}", "recipes")
     emit(after)
     update: Update = {"current_step": "response_generator", "messages": [AIMessage("".join(parts).strip())]}
     if state["request"]["intent"] == "show_recipe" and not state.get("error_kind"):

@@ -14,22 +14,26 @@ It runs on your own computer with a free, open-weight vision model. No OpenAI ke
 - **Remembers the conversation**, so "give me the second recipe" and "what about breakfast?" work.
 - **Suggests swaps**, such as tofu for paneer, and gives cooking steps when you ask.
 - **Filters by diet and allergy**, such as vegetarian or a nut allergy.
+- **Follows requests** such as "a healthy dinner", "in 20 minutes" or "another recipe".
+- **Keeps recipes you save**, plus a history of suggestions, in your browser.
 - **Says when it cannot help**, for example when a photo is too blurry or search is down.
 
 ## See it in action
 
 **1. Open the page and upload a photo**
 
-<img src="docs/images/1-upload.png" alt="Start page with a box for uploading a photo of a fridge or ingredients" width="640">
+<img src="docs/images/1-upload.png" alt="Start page with a sidebar, three feature cards, suggested questions and a message box with a photo button" width="640">
 
 **2. Check what it found.** In a packed fridge like this it finds many items but not all, and
 lists the ones it is less sure about separately.
 
-<img src="docs/images/2-detected.png" alt="The uploaded fridge photo followed by the detected ingredients with confidence estimates" width="640">
+<img src="docs/images/2-detected.png" alt="The uploaded fridge photo followed by a card of detected ingredients with confidence estimates and categories" width="640">
 
-**3. Correct the list and get recipes.** The message was "Add paneer, tomato and onion. Remove butter."
+**3. Correct the list and get recipes.** Here **Edit ingredients** was used to remove butter and add
+paneer, tomato and onion.
+Each card can be opened for details, saved, or swapped for another suggestion.
 
-<img src="docs/images/3-recipes.png" alt="Recipe suggestions showing ingredients used, ingredients still needed and source links" width="640">
+<img src="docs/images/3-recipes.png" alt="A recipe card with a photo, ingredients you have, ingredients still needed, a source link and save button" width="640">
 
 Fridge photo: "Inside of double sided refrigerator" by Candeadly, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
 resized ([source](https://commons.wikimedia.org/wiki/File:Inside_of_double_sided_refrigerator.jpg)).
@@ -191,7 +195,8 @@ retried through the graph, and recipe search is attempted at most twice per mess
 | `models/` | Text and vision model calls |
 | `services/` | Image checks, ingredient cleaning, recipe search, matching and substitutions |
 | `prompts/`, `memory/`, `config/` | Prompts, conversation memory and settings |
-| `web.py`, `web/` | Local web page |
+| `web.py` | Local web server |
+| `web/` | The page: `styles.css`, and one file per part of the screen in `js/components/` |
 | `main.py` | Terminal chat and setup checks |
 | `tests/`, `evaluation/` | Offline tests and live scenarios |
 
@@ -216,7 +221,8 @@ retried through the graph, and recipe search is attempted at most twice per mess
   15 to 50.
 - **Privacy.** With tracing on, messages and photos are sent to LangSmith. Set
   `LANGCHAIN_TRACING_V2=false` to stop this. Ingredients are sent to Tavily to search. Photos attached
-  in Studio or the web page are saved in a private temporary folder and deleted once analysed.
+  in Studio or the web page are saved in a private temporary folder and deleted once analysed. Saved
+  recipes and history stay in your browser. Recipe photos load directly from the recipe websites.
 - Hosted Hugging Face generation has not been tested, because it needs a funded token.
 
 ## Next steps

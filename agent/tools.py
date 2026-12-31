@@ -23,6 +23,7 @@ class SearchArgs(BaseModel):
     cuisine: str = Field("", description="Cuisine, if requested")
     dietary: list[str] = Field(default_factory=list, description="Diets to respect, such as vegetarian")
     excluded: list[str] = Field(default_factory=list, description="Ingredients the recipe must not use")
+    styles: list[str] = Field(default_factory=list, description="Wishes such as healthy or under 20 minutes")
 
 
 class MatchArgs(BaseModel):
@@ -50,10 +51,10 @@ async def analyse_fridge_image(image_path: str) -> dict[str, Any]:
 @tool(args_schema=SearchArgs)
 async def search_recipes(
     ingredients: list[str], meal_type: str = "", cuisine: str = "",
-    dietary: list[str] | None = None, excluded: list[str] | None = None,
+    dietary: list[str] | None = None, excluded: list[str] | None = None, styles: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Search cooking websites for recipes that use the given ingredients."""
-    query = build_query(ingredients, meal_type=meal_type, cuisine=cuisine, dietary=dietary, excluded=excluded)
+    query = build_query(ingredients, meal_type=meal_type, cuisine=cuisine, dietary=dietary, excluded=excluded, styles=styles)
     return [recipe.model_dump() for recipe in await search_recipe_pages(query)]
 
 

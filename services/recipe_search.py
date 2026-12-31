@@ -7,7 +7,7 @@ empty, and the agent tells the user that it was not available.
 from __future__ import annotations
 
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, Field
 from tavily import AsyncTavilyClient
@@ -54,6 +54,8 @@ class Recipe(BaseModel):
     total_minutes: int | None = None
     servings: str | None = None
     difficulty: str | None = None
+    calories: int | None = None
+    image: str | None = None
     has_instructions: bool = False
     content: str = ""
 
@@ -129,6 +131,18 @@ def _find_time(text: str, label: str) -> int | None:
     return minutes if 0 < minutes <= 24 * 60 else None
 
 
+def _find_image(raw: str, title: str) -> str | None:
+    """The first photo whose description shares a word with the title, which skips logos and adverts."""
+    words = {word for word in normalise(title).split() if len(word) > 3 and word not in ("recipe", "easy", "with")}
+    for alt, url in re.findall(r"!\[([^\[\]\n]{3,300})\]\((https://[^()\s]{5,500})\)", raw):
+        is_photo = re.search(r"\.(?:jpe?g|png|webp)(?:$|\?)", url, re.I)
+        # Preparation photos show bowls or pans rather than the dish.
+        is_other = re.search(r"logo|ingredient|method|step|process", f"{alt} {url}", re.I)
+        if is_photo and not is_other and words & set(normalise(alt).split()):
+            return url
+    return None
+
+
 def is_collection(title: str) -> bool:
     """Whether a page lists many recipes ("25 Paneer Recipes") rather than describing one."""
     return bool(
@@ -137,8 +151,19 @@ def is_collection(title: str) -> bool:
     )
 
 
+def _recipe_title(title: str, url: str, lines: list[str]) -> str:
+    """The dish name. Search sometimes returns the page address as its title, so the heading and address are tried next."""
+    heading = next((line[2:] for line in lines if line.startswith("# ")), "")
+    address = re.sub(r"[-_]+", " ", unquote(urlsplit(url).path).rstrip("/").rsplit("/", 1)[-1]).capitalize()
+    for candidate in (title, heading, address):
+        if name := _safe_label(re.split(r"\s[|–•]\s|\s-\s", candidate[:300])[0], 120):
+            return name
+    return "Untitled recipe"
+
+
 def parse_recipe(title: str, url: str, raw: str) -> Recipe:
     lines = _plain_lines(raw[:MAX_RAW])
+    title = _recipe_title(title, url, lines)
     text = "\n".join(lines)
     ingredients: list[str] = []
     sections = _ingredient_sections(lines)
@@ -150,12 +175,13 @@ def parse_recipe(title: str, url: str, raw: str) -> Recipe:
         ingredients = list(unique.values())[:30]
     servings = re.search(r"\b(?:servings?|serves|yields?)[\s:|*]{0,20}(\d{1,2})\b", text, re.I)
     difficulty = re.search(r"\b(?:difficulty|skill level)[\s:|*]{0,20}(easy|medium|moderate|hard|beginner)\b", text, re.I)
+    calories = re.search(r"\bcalories[\s:|*]{0,20}(\d{2,4})\s{0,3}(?:k?cal)?\b", text, re.I)
     method = re.search(r"^#*\s*\**(?:instructions?|directions?|method|preparation|how to (?:make|cook)|step)\b", text, re.I | re.M)
     # The content keeps the ingredient list and method; the start of a blog page is navigation.
     anchor = re.search(r"^#*\s*\**ingredients\b", text, re.I | re.M)
     start = anchor.start() if anchor else method.start() if method else 0
     return Recipe(
-        title=_safe_label(re.split(r"\s[|–•]\s|\s-\s", title[:300])[0], 120) or "Untitled recipe",
+        title=title,
         url=url,
         site=urlsplit(url).netloc.removeprefix("www."),
         ingredients=ingredients,
@@ -164,14 +190,16 @@ def parse_recipe(title: str, url: str, raw: str) -> Recipe:
         total_minutes=_find_time(text, r"total"),
         servings=servings.group(1) if servings else None,
         difficulty=difficulty.group(1).lower() if difficulty else None,
+        calories=int(calories.group(1)) if calories else None,
+        image=_find_image(raw[:MAX_RAW], title),
         has_instructions=method is not None and method.start() >= start,
         # Without angle brackets the page cannot close the tag that marks it as untrusted.
         content=re.sub(r"[<>]", " ", text[start : start + MAX_CONTENT]),
     )
 
 
-def build_query(ingredients: list[str], *, meal_type: str = "", cuisine: str = "", dietary: list[str] | None = None, excluded: list[str] | None = None) -> str:
-    parts = ["Easy", *(dietary or [])[:2], cuisine, meal_type, "recipe using", ", ".join(ingredients[:6])]
+def build_query(ingredients: list[str], *, meal_type: str = "", cuisine: str = "", dietary: list[str] | None = None, excluded: list[str] | None = None, styles: list[str] | None = None) -> str:
+    parts = ["Easy", *(styles or [])[:3], *(dietary or [])[:2], cuisine, meal_type, "recipe using", ", ".join(ingredients[:6])]
     if excluded:
         parts.append("without " + ", ".join(excluded[:3]))
     return " ".join(part for part in parts if part)[:380]
@@ -208,7 +236,7 @@ async def search_recipe_pages(query: str) -> list[Recipe]:
         if parts.scheme not in ("http", "https") or key in recipes or is_collection(title):
             continue
         recipe = parse_recipe(title, url, item.get("raw_content") or item.get("content") or "")
-        if normalise(recipe.title) in titles:
+        if is_collection(recipe.title) or normalise(recipe.title) in titles:
             continue
         titles.add(normalise(recipe.title))
         recipes[key] = recipe

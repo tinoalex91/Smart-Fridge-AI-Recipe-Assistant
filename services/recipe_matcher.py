@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -62,6 +63,13 @@ def mentions(line: str, ingredient: str) -> bool:
     for compound in COMPOUNDS.get(name, ()):
         text = text.replace(compound, " ")
     return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+
+def difficulty_of(recipe: dict[str, Any]) -> tuple[str, bool]:
+    """The page's difficulty, or an estimate from the ingredient count, and whether it is an estimate."""
+    if recipe["difficulty"]:
+        return recipe["difficulty"], False
+    return ("easy" if len(recipe["ingredients"]) <= 10 else "medium"), True
 
 
 def match_ingredients(recipe_ingredients: list[str], available: list[str]) -> MatchResult:
