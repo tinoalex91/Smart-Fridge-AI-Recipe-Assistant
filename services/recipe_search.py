@@ -62,12 +62,13 @@ def _plain_lines(markdown: str) -> list[str]:
     text = re.sub(r"!\[[^\[\]\n]{0,300}\]\([^()\s]{0,1000}\)", "", markdown)
     text = re.sub(r"\[([^\[\]\n]{0,300})\]\([^()\n]{0,1000}\)", r"\1", text)
     text = re.sub(r"[*_`]{2,}|\\", "", text)
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    # Collapsing spaces keeps the later patterns from rescanning long runs of them.
+    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
 
 
 def _safe_label(text: str, limit: int) -> str:
     """Text without links or markup. Titles and ingredients come from websites and are shown beside links."""
-    text = re.sub(r"(?:https?://|www\.)\S+", " ", text)
+    text = re.sub(r"(?:\b[a-z][a-z0-9+.-]{0,20}://|www\.)\S+", " ", text, flags=re.I)
     return " ".join(re.sub(r"[\[\]<>*_`#|{}\\~^$@=\x00-\x1f]", " ", text).split())[:limit].strip()
 
 
@@ -145,8 +146,8 @@ def parse_recipe(title: str, url: str, raw: str) -> Recipe:
         names = [_safe_label(_ingredient_name(item[:300]), 60) for item in best]
         unique = {normalise(name): name for name in names if 2 <= len(name) <= 45}
         ingredients = list(unique.values())[:30]
-    servings = re.search(r"\b(?:servings?|serves|yields?)\s*[:|*]*\s*(\d{1,2})\b", text, re.I)
-    difficulty = re.search(r"\b(?:difficulty|skill level)\s*[:|*]*\s*(easy|medium|moderate|hard|beginner)\b", text, re.I)
+    servings = re.search(r"\b(?:servings?|serves|yields?)[\s:|*]{0,20}(\d{1,2})\b", text, re.I)
+    difficulty = re.search(r"\b(?:difficulty|skill level)[\s:|*]{0,20}(easy|medium|moderate|hard|beginner)\b", text, re.I)
     method = re.search(r"^#*\s*\**(?:instructions?|directions?|method|preparation|how to (?:make|cook)|step)\b", text, re.I | re.M)
     # The content keeps the ingredient list and method; the start of a blog page is navigation.
     anchor = re.search(r"^#*\s*\**ingredients\b", text, re.I | re.M)

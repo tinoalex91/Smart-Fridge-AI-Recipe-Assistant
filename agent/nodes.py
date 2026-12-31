@@ -538,9 +538,24 @@ def _recipe_card(index: int, recipe: dict[str, Any]) -> str:
 
 
 def _remove_unknown_links(text: str, allowed_urls: set[str]) -> str:
-    return re.sub(
-        r"(?:https?://|www\.)[^\s)\]>]+",
-        lambda found: found.group() if found.group().rstrip(".,") in allowed_urls else "[link removed]", text)
+    """Keep only links to pages the search returned.
+
+    Markdown also makes links from addresses without a scheme, such as `[x](//site)`, so every link
+    target is checked and not only text that looks like a web address.
+    """
+
+    def check(found: re.Match[str]) -> str:
+        return found.group() if found.group().rstrip(".,") in allowed_urls else "[link removed]"
+
+    def check_target(found: re.Match[str]) -> str:
+        # The added space stops Markdown from reading the brackets as a link.
+        return found.group() if found.group(1) in allowed_urls else "] (link removed"
+
+    text = re.sub(r"<(?=[a-z/!])", "", text, flags=re.I)
+    text = re.sub(r"!(?=\[)", "", text)
+    text = re.sub(r"\](?=:)", "] ", text)
+    text = re.sub(r"\]\(([^\s)]*)", check_target, text)
+    return re.sub(r"(?:\b[a-z][a-z0-9+.-]{0,20}://|www\.)[^\s)\]>]+", check, text, flags=re.I)
 
 
 async def _whole_words(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
