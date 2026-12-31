@@ -18,6 +18,7 @@ from langgraph.graph.state import CompiledStateGraph
 from agent.graph import build_graph
 from config.settings import configure_tracing, get_settings
 from memory.conversation_memory import create_checkpointer, new_thread_id, thread_config
+from services.uploads import trust_local_path
 
 HELP = """Type a message, or use:
   /image PATH [message]   analyse a photo (JPG, PNG or WEBP)
@@ -30,7 +31,7 @@ async def run_turn(graph: CompiledStateGraph, thread_id: str, text: str, image_p
     """Send only what is new; the checkpointer supplies the rest of the state."""
     turn: dict[str, Any] = {"messages": [HumanMessage(text or "(photo uploaded)")]}
     if image_path:
-        turn["image_path"] = image_path
+        turn["image_path"] = trust_local_path(image_path)
     async for event in graph.astream(turn, thread_config(thread_id), stream_mode="custom"):
         if event["type"] == "progress":
             print(f"\033[2m{event['text']}\033[0m", flush=True)

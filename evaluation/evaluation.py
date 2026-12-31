@@ -18,6 +18,7 @@ from agent.graph import build_graph
 from evaluation.test_cases import SCENARIOS
 from memory.conversation_memory import create_checkpointer, new_thread_id, thread_config
 from services.errors import AgentError
+from services.uploads import trust_local_path
 
 RESULTS = Path(__file__).parent / "results"
 
@@ -38,7 +39,7 @@ async def run(only: list[str]) -> bool:
         config["tags"] = ["evaluation", f"scenario-{scenario.number}"]
         turn: dict[str, Any] = {"messages": [HumanMessage(scenario.message)]}
         if scenario.image:
-            turn["image_path"] = str(scenario.image)
+            turn["image_path"] = trust_local_path(scenario.image)
         started, first_token = time.perf_counter(), None
         replacement = _unavailable if scenario.break_search else None
         with patch("agent.tools.search_recipe_pages", replacement) if replacement else patch.dict({}):

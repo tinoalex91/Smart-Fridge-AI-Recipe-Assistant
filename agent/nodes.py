@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import re
-import tempfile
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -27,12 +26,12 @@ from prompts.system_prompt import INTERPRET_PROMPT, PLANNER_PROMPT, STYLE_RULES,
 from services.errors import AgentError, classify_error
 from services.ingredient_extractor import Ingredient, normalise, user_ingredient
 from services.recipe_matcher import conflicts, forbidden_terms, mentions
+from services.uploads import discard_upload, is_allowed, save_upload
 
 Update = dict[str, Any]
 
 ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4}
 MIN_COVERAGE = 0.25
-UPLOAD_DIR = Path(tempfile.gettempdir()) / "smart_fridge_uploads"
 
 
 def _progress(text: str) -> None:
@@ -70,10 +69,7 @@ def _save_inline_image(message: BaseMessage) -> tuple[str | None, BaseMessage]:
             data = base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError) as error:
             raise AgentError("invalid_image", "That attachment isn't a readable image.") from error
-        UPLOAD_DIR.mkdir(mode=0o700, exist_ok=True)
-        path = UPLOAD_DIR / f"{uuid4().hex}{suffix}"
-        path.write_bytes(data)
-        return str(path), HumanMessage(message.text or "(photo uploaded)", id=message.id)
+        return save_upload(data, suffix), HumanMessage(message.text or "(photo uploaded)", id=message.id)
     return None, message
 
 
@@ -220,7 +216,7 @@ async def input_router(state: AgentState, config: RunnableConfig) -> Update:
     image_path = state.get("image_path")
     if latest is not None:
         try:
-            attached, stored = _save_inline_image(latest)
+            attached, stored = await asyncio.to_thread(_save_inline_image, latest)
         except AgentError as error:
             return {**update, **_failure(error, "input_router"),
                     "messages": [HumanMessage(latest.text or "(attachment rejected)", id=latest.id)]}
@@ -228,6 +224,9 @@ async def input_router(state: AgentState, config: RunnableConfig) -> Update:
             image_path = attached
             update["messages"] = [stored]
         update["user_request"] = stored.text.strip()
+    if image_path and not await asyncio.to_thread(is_allowed, image_path):
+        return {**update, "image_path": None, **_failure(
+            AgentError("invalid_image", "I can't open that file. Please attach the photo instead."), "input_router")}
     update["image_path"] = image_path
     text = update["user_request"]
     if text and text != "(photo uploaded)":
@@ -252,6 +251,7 @@ async def image_analyzer(state: AgentState) -> Update:
         detection = await analyse_fridge_image.ainvoke({"image_path": state["image_path"]})
     except Exception as error:
         return _failure(classify_error(error, "Image analysis"), "image_analyzer")
+    await asyncio.to_thread(discard_upload, state["image_path"])
     return {
         "current_step": "image_analyzer", "image_path": None, "awaiting_confirmation": True,
         "detected_ingredients": detection["ingredients"],
@@ -497,6 +497,7 @@ async def error_handler(state: AgentState) -> Update:
     message = state.get("error_message") or "Something went wrong."
     if is_image_error and state.get("error_kind") not in ("unclear_image", "no_food", "invalid_image"):
         message = f"I couldn't analyse the photo. {message} You can type your ingredients instead."
+    await asyncio.to_thread(discard_upload, state.get("image_path"))
     return {"error_message": message, "image_path": None}
 
 
@@ -536,23 +537,23 @@ def _recipe_card(index: int, recipe: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-async def _checked_stream(chunks: AsyncIterator[str], allowed_urls: set[str]) -> AsyncIterator[str]:
-    """Release text one whole word at a time, removing web addresses that no search returned."""
+def _remove_unknown_links(text: str, allowed_urls: set[str]) -> str:
+    return re.sub(
+        r"(?:https?://|www\.)[^\s)\]>]+",
+        lambda found: found.group() if found.group().rstrip(".,") in allowed_urls else "[link removed]", text)
 
-    def check(text: str) -> str:
-        return re.sub(
-            r"(?:https?://|www\.)[^\s)\]>]+",
-            lambda found: found.group() if found.group().rstrip(".,") in allowed_urls else "[link removed]", text)
 
+async def _whole_words(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Hold text back until a word is complete, so that a web address is always checked whole."""
     buffer = ""
     async for chunk in chunks:
         buffer += chunk
         cut = max(buffer.rfind(" "), buffer.rfind("\n")) + 1
         if cut:
-            yield check(buffer[:cut])
+            yield buffer[:cut]
             buffer = buffer[cut:]
     if buffer:
-        yield check(buffer)
+        yield buffer
 
 
 def _preference_note(state: AgentState) -> str:
@@ -638,8 +639,10 @@ async def response_generator(state: AgentState) -> Update:
     writer = get_stream_writer()
     before, prompt, after = _plan_reply(state)
     parts: list[str] = []
+    allowed = {recipe["url"] for recipe in state.get("recommended_recipes") or []}
 
     def emit(text: str) -> None:
+        text = _remove_unknown_links(text, allowed)
         if text:
             parts.append(text)
             writer({"type": "token", "text": text})
@@ -647,10 +650,9 @@ async def response_generator(state: AgentState) -> Update:
     emit(before)
     if prompt:
         history = recent_history((state.get("messages") or [])[:-1])
-        allowed = {recipe["url"] for recipe in state.get("recommended_recipes") or []}
         conversation = [SystemMessage(SYSTEM_PROMPT + "\n" + STYLE_RULES), *history, HumanMessage(prompt)]
         try:
-            async for text in _checked_stream(stream_text(conversation, run_name="write_reply"), allowed):
+            async for text in _whole_words(stream_text(conversation, run_name="write_reply")):
                 emit(text)
         except AgentError as error:
             # The fixed facts are still useful when the wording around them could not be written.

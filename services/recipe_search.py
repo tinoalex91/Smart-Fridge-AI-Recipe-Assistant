@@ -7,7 +7,7 @@ empty, and the agent tells the user that it was not available.
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 from tavily import AsyncTavilyClient
@@ -26,6 +26,8 @@ EXCLUDED_SITES = [
     "quora.com", "amazon.com", "scribd.com",
 ]
 MAX_CONTENT = 7000
+# Page text is cut to this size before any pattern runs on it.
+MAX_RAW = 60_000
 
 _UNITS = (
     r"cups?|tbsp?s?|tablespoons?|tsps?|teaspoons?|grams?|gms?|pcs|g|kg|ml|l|litres?|liters?|oz|ounces?|lbs?|pounds?|"
@@ -39,7 +41,7 @@ _STOP = re.compile(
     r"^(?:instructions?|directions?|method|steps?|preparation|notes?|nutrition|equipment|how to|tips|"
     r"video|step.by.step|procedure|substitut|faq|variations|recipe card)", re.I
 )
-_DURATION = r"((?:\d+\s*(?:hours?|hrs?|minutes?|mins?|h|m)\b[\s,]*(?:and\s+)?)+)"
+_DURATION = r"((?:\d{1,4}\s{0,3}(?:hours?|hrs?|minutes?|mins?|h|m)\b[\s,]{0,5}(?:and\s{1,3})?){1,4})"
 
 
 class Recipe(BaseModel):
@@ -57,10 +59,16 @@ class Recipe(BaseModel):
 
 
 def _plain_lines(markdown: str) -> list[str]:
-    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", markdown)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"!\[[^\[\]\n]{0,300}\]\([^()\s]{0,1000}\)", "", markdown)
+    text = re.sub(r"\[([^\[\]\n]{0,300})\]\([^()\n]{0,1000}\)", r"\1", text)
     text = re.sub(r"[*_`]{2,}|\\", "", text)
     return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _safe_label(text: str, limit: int) -> str:
+    """Text without links or markup. Titles and ingredients come from websites and are shown beside links."""
+    text = re.sub(r"(?:https?://|www\.)\S+", " ", text)
+    return " ".join(re.sub(r"[\[\]<>*_`#|{}\\~^$@=\x00-\x1f]", " ", text).split())[:limit].strip()
 
 
 def _ingredient_name(line: str) -> str:
@@ -113,7 +121,7 @@ def _minutes(text: str) -> int:
 
 
 def _find_time(text: str, label: str) -> int | None:
-    found = re.search(rf"{label}\s*(?:time)?[\s:|*\-–]*{_DURATION}", text, re.I)
+    found = re.search(rf"{label}\s{{0,3}}(?:time)?[\s:|*\-–]{{0,20}}{_DURATION}", text, re.I)
     minutes = _minutes(found.group(1)) if found else 0
     return minutes if 0 < minutes <= 24 * 60 else None
 
@@ -127,14 +135,14 @@ def is_collection(title: str) -> bool:
 
 
 def parse_recipe(title: str, url: str, raw: str) -> Recipe:
-    lines = _plain_lines(raw)
+    lines = _plain_lines(raw[:MAX_RAW])
     text = "\n".join(lines)
     ingredients: list[str] = []
     sections = _ingredient_sections(lines)
     if sections:
         # Food blogs introduce ingredients in prose before the recipe card; the card has quantities.
         best = max(sections, key=lambda items: sum(bool(re.match(r"[\d¼½¾⅓⅔⅛]", i)) for i in items))
-        names = [_ingredient_name(item) for item in best]
+        names = [_safe_label(_ingredient_name(item[:300]), 60) for item in best]
         unique = {normalise(name): name for name in names if 2 <= len(name) <= 45}
         ingredients = list(unique.values())[:30]
     servings = re.search(r"\b(?:servings?|serves|yields?)\s*[:|*]*\s*(\d{1,2})\b", text, re.I)
@@ -144,7 +152,7 @@ def parse_recipe(title: str, url: str, raw: str) -> Recipe:
     anchor = re.search(r"^#*\s*\**ingredients\b", text, re.I | re.M)
     start = anchor.start() if anchor else method.start() if method else 0
     return Recipe(
-        title=re.split(r"\s[|–•]\s|\s-\s", title)[0].strip()[:120] or title[:120],
+        title=_safe_label(re.split(r"\s[|–•]\s|\s-\s", title[:300])[0], 120) or "Untitled recipe",
         url=url,
         site=urlsplit(url).netloc.removeprefix("www."),
         ingredients=ingredients,
@@ -154,7 +162,8 @@ def parse_recipe(title: str, url: str, raw: str) -> Recipe:
         servings=servings.group(1) if servings else None,
         difficulty=difficulty.group(1).lower() if difficulty else None,
         has_instructions=method is not None and method.start() >= start,
-        content=text[start : start + MAX_CONTENT],
+        # Without angle brackets the page cannot close the tag that marks it as untrusted.
+        content=re.sub(r"[<>]", " ", text[start : start + MAX_CONTENT]),
     )
 
 
@@ -189,7 +198,8 @@ async def search_recipe_pages(query: str) -> list[Recipe]:
     recipes: dict[str, Recipe] = {}
     titles: set[str] = set()
     for item in response.get("results", []):
-        url, title = str(item.get("url", "")), str(item.get("title", ""))
+        # Brackets and spaces would end a Markdown link early.
+        url, title = quote(str(item.get("url", "")), safe=":/?#@!$&*+,;=%~'"), str(item.get("title", ""))[:300]
         parts = urlsplit(url)
         key = parts.netloc.removeprefix("www.") + parts.path.rstrip("/")
         if parts.scheme not in ("http", "https") or key in recipes or is_collection(title):

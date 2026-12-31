@@ -21,6 +21,7 @@ from agent.state import TurnRequest
 from memory.conversation_memory import create_checkpointer, thread_config
 from models.vision_model import VisionItem, VisionResult
 from services.errors import AgentError
+from services.uploads import trust_local_path
 
 
 def page(title: str, slug: str, ingredients: list[str], extra: str = "") -> dict[str, Any]:
@@ -104,7 +105,7 @@ class Chat:
     async def send(self, text: str = "", image: str | None = None, thread: str = "one") -> dict[str, Any]:
         turn: dict[str, Any] = {"messages": [HumanMessage(text or "(photo uploaded)")]}
         if image:
-            turn["image_path"] = image
+            turn["image_path"] = trust_local_path(image)
         return await self.graph.ainvoke(turn, thread_config(thread))
 
 

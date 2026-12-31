@@ -175,7 +175,8 @@ steps, substitution advice and general answers. Any web address it writes that w
 results is removed.
 
 **Untrusted content.** Page text is passed as marked reference data to a call that has no tools. The
-model can only search for ingredients you confirmed, and it cannot choose which image file is opened.
+model can only search for ingredients you confirmed, and it cannot choose which image file is opened. Through
+the API only attached photos are accepted, not file paths.
 
 **Memory.** Each conversation has a `thread_id`. LangGraph's `InMemorySaver` stores its state after
 every step, so a new message continues from the saved inventory, preferences and recipes. This is held
@@ -219,7 +220,7 @@ retried through the graph, and recipe search is attempted at most twice per mess
   15 to 50.
 - **Privacy.** With tracing on, messages and photos are sent to LangSmith. Set
   `LANGCHAIN_TRACING_V2=false` to stop this. Ingredients are sent to Tavily to search. Photos attached
-  in Studio or the web page are also saved in the system's temporary folder.
+  in Studio or the web page are saved in a private temporary folder and deleted once analysed.
 - Hosted Hugging Face generation has not been tested, because it needs a funded token.
 
 ## Next steps
