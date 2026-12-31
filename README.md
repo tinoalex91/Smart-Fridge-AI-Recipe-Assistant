@@ -36,8 +36,6 @@ resized ([source](https://commons.wikimedia.org/wiki/File:Inside_of_double_sided
 
 ## How the agent works
 
-<img src="docs/images/flow.png" alt="Flow diagram of the agent, described in the steps below" width="760">
-
 1. **Read the message.** The agent works out whether you sent a photo, ingredients or a question.
 2. **Look at the photo.** The vision model lists the foods it can see and how sure it is of each.
 3. **Check with you.** You confirm or correct the list before it is used.
@@ -45,9 +43,7 @@ resized ([source](https://commons.wikimedia.org/wiki/File:Inside_of_double_sided
 5. **Compare.** Each recipe is checked against your ingredients, diet and allergies. If nothing fits, it searches once more.
 6. **Answer.** You get the best matches with what you have, what is missing and the source.
 
-Blue steps use the AI model and the orange step handles failures. The small names in the boxes are the
-functions in `agent/nodes.py`. A few less common routes are left out; [Technical details](#technical-details) has the full
-routing.
+[Technical details](#technical-details) has the full routing.
 
 ## What it is built with
 
