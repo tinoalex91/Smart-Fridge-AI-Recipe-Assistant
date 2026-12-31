@@ -68,8 +68,10 @@ def _plain_lines(markdown: str) -> list[str]:
 
 def _safe_label(text: str, limit: int) -> str:
     """Text without links or markup. Titles and ingredients come from websites and are shown beside links."""
-    text = re.sub(r"(?:\b[a-z][a-z0-9+.-]{0,20}://|www\.)\S+", " ", text, flags=re.I)
-    return " ".join(re.sub(r"[\[\]<>*_`#|{}\\~^$@=\x00-\x1f]", " ", text).split())[:limit].strip()
+    # Markup goes first, so that removing it cannot join the parts of a hidden address.
+    text = re.sub(r"[\[\]<>*_`#|{}\\~^$@=\x00-\x1f]", " ", text)
+    text = re.sub(r"(?:[a-z][a-z0-9+.-]{0,20}://|www\.)\S*", " ", text, flags=re.I).replace("://", " ")
+    return " ".join(text.split())[:limit].strip()
 
 
 def _ingredient_name(line: str) -> str:

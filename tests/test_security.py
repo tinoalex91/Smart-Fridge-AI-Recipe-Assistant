@@ -46,6 +46,7 @@ async def test_web_text_cannot_add_links_or_close_its_marker(world: World) -> No
 @pytest.mark.parametrize("text", [
     "HTTPS://evil.example", "[x](//evil.example)", "[x](HtTp://evil.example)", "![x](//evil.example/a.png)",
     "[x](javascript:alert(1))", "[x]: //evil.example", "<https://evil.example>", "<img src=//evil.example>", "[x]( //evil.example)",
+    "_https://evil.example_", "1https://evil.example", "éhttps://evil.example", "<<img src=//evil.example>", "<<a href=//evil.example>", "!![x](//evil.example)",
 ])
 def test_unknown_links_are_disabled(text: str) -> None:
     cleaned = _remove_unknown_links(text, {"https://cook.example/a"})
@@ -56,6 +57,12 @@ def test_unknown_links_are_disabled(text: str) -> None:
 def test_search_result_links_are_kept() -> None:
     text = "Source: [cook.example](https://cook.example/a) (check it)"
     assert _remove_unknown_links(text, {"https://cook.example/a"}) == text
+
+
+@pytest.mark.parametrize("prefix", ["", "_", "1", "é", "प", "ht_tps://a "])
+def test_titles_never_contain_web_addresses(prefix: str) -> None:
+    title = parse_recipe(f"{prefix}https://evil.example Curry", "https://cook.example/x", "").title
+    assert "evil" not in title and "://" not in title and title.endswith("Curry")
 
 
 def test_titles_in_other_scripts_are_kept() -> None:

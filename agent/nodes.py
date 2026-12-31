@@ -551,11 +551,11 @@ def _remove_unknown_links(text: str, allowed_urls: set[str]) -> str:
         # The added space stops Markdown from reading the brackets as a link.
         return found.group() if found.group(1) in allowed_urls else "] (link removed"
 
-    text = re.sub(r"<(?=[a-z/!])", "", text, flags=re.I)
-    text = re.sub(r"!(?=\[)", "", text)
+    text = re.sub(r"<+(?=[a-z/!?])", "", text, flags=re.I)
+    text = re.sub(r"!+(?=\[)", "", text)
     text = re.sub(r"\](?=:)", "] ", text)
     text = re.sub(r"\]\(([^\s)]*)", check_target, text)
-    return re.sub(r"(?:\b[a-z][a-z0-9+.-]{0,20}://|www\.)[^\s)\]>]+", check, text, flags=re.I)
+    return re.sub(r"(?:[a-z][a-z0-9+.-]{0,20}://|www\.)[^\s)\]>]+", check, text, flags=re.I)
 
 
 async def _whole_words(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
