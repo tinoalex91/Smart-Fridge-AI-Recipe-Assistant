@@ -1,0 +1,3 @@
+- `fridge.jpg`: "Inside of double sided refrigerator" by Candeadly, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), resized. [Source](https://commons.wikimedia.org/wiki/File:Inside_of_double_sided_refrigerator.jpg)
+- `blurred.jpg`: the same photo, blurred.
+- `counter.jpg`: "-365 Taco fixings" by terri_bateman, CC0. [Source](https://commons.wikimedia.org/wiki/File:-365_Taco_fixings_(27599252312).jpg)
