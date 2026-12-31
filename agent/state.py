@@ -18,8 +18,8 @@ Intent = Literal[
 ]
 
 
-class TurnRequest(BaseModel):
-    """What the user wants from the current message."""
+class MessageReading(BaseModel):
+    """What the model reads from the current message."""
 
     intent: Intent = "general"
     add_ingredients: list[str] = Field(default_factory=list, max_length=30)
@@ -30,6 +30,14 @@ class TurnRequest(BaseModel):
     cuisine: str = ""
     recipe_number: int = 0
     substitute_for: str = ""
+
+
+class TurnRequest(MessageReading):
+    """The full request. These extra fields are found by rule, so the model is not asked for them."""
+
+    styles: list[str] = Field(default_factory=list)
+    max_minutes: int = 0
+    wants_different: bool = False
 
 
 class AgentInput(TypedDict, total=False):
@@ -49,9 +57,10 @@ class AgentState(AgentInput, total=False):
     recipe_search_results: list[dict[str, Any]]
     recommended_recipes: list[dict[str, Any]]
     selected_recipe: int
+    shown_recipe_urls: list[str]
     missing_ingredients: list[str]
     awaiting_confirmation: bool
-    # A recipe request made alongside a photo, answered once the inventory is confirmed.
+    # A recipe request that has to wait until ingredients are given or confirmed.
     pending_request: dict[str, Any] | None
 
     # Reset by `input_router` at the start of every turn

@@ -161,6 +161,12 @@ def test_recipe_details_are_never_filled_in() -> None:
     assert is_collection("25 Easy Paneer Recipes") and not is_collection("Paneer Bhurji Recipe")
 
 
+def test_address_returned_as_title_is_replaced_by_the_page_name() -> None:
+    url = "https://cook.example/cooker-paneer-recipe/"
+    assert parse_recipe(url, url, "# Cooker Paneer | Quick Sabji\nTasty.").title == "Cooker Paneer"
+    assert parse_recipe(url, url, "Tasty.").title == "Cooker paneer recipe"
+
+
 def test_ingredient_list_cut_off_by_the_search_is_not_used() -> None:
     complete = "## Ingredients\n- paneer\n- onion\n- tomato\n- cumin\n## Instructions\nCook."
     cut_off = complete[: complete.index("- cumin")]
@@ -193,3 +199,40 @@ async def test_only_temporary_failures_are_retried() -> None:
 
 def test_error_messages_do_not_repeat_exception_text() -> None:
     assert "secret" not in classify_error(RuntimeError("key=secret"), "Service").message
+
+
+async def test_another_recipe_is_not_one_already_shown(chat: Chat, world: World) -> None:
+    first = (await chat.send(LIST))["recommended_recipes"]
+    fresh = page("Paneer Tikka", "tikka", ["paneer", "onion", "capsicum", "yogurt"])
+    world.pages = [[*PAGES, fresh]]
+    world.requests["Suggest another recipe"] = TurnRequest(intent="show_recipe")
+    state = await chat.send("Suggest another recipe")
+    assert len(first) == 3 and [recipe["title"] for recipe in state["recommended_recipes"]] == ["Paneer Tikka"]
+
+
+async def test_wishes_wait_for_ingredients_and_shape_the_search(chat: Chat, world: World) -> None:
+    text = "What high-protein dinner can I make in 20 minutes?"
+    world.requests[text] = TurnRequest(intent="suggest_recipes")
+    slow = page("Slow Paneer", "slow", ["paneer", "onion", "tomato"])
+    quick = page("Quick Paneer", "quick", ["paneer", "onion", "tomato"])
+    quick["raw_content"] = quick["raw_content"].replace("Cook Time: 20", "Cook Time: 5")
+    world.pages = [[slow, quick]]
+    await chat.send(text)
+    state = await chat.send(LIST)
+    assert "high-protein" in world.queries[0] and "dinner" in world.queries[0] and "under 20 minutes" in world.queries[0]
+    assert [recipe["title"] for recipe in state["recommended_recipes"]] == ["Quick Paneer"]
+
+
+async def test_listed_edits_do_not_need_the_model(chat: Chat, world: World, tmp_path: Path) -> None:
+    world.vision = [vision(("Paneer", 0.95), ("Milk", 0.9), ("Bell pepper", 0.5))]
+    await chat.send(image=photo(tmp_path / "fridge.jpg"))
+    state = await chat.send("Remove: Milk. Add: Bell pepper, Onion.")
+    assert state["available_ingredients"] == ["Paneer", "Bell pepper", "Onion"]
+    assert not state["awaiting_confirmation"] and world.queries
+
+
+def test_photo_and_calories_come_from_the_page() -> None:
+    raw = ("![Site logo](https://cook.example/logo.png)\n![Paneer curry ingredients](https://cook.example/a.jpg)\n![Paneer curry in a bowl](https://cook.example/curry.jpg)\n"
+           "Calories: 320 kcal\n")
+    recipe = parse_recipe("Paneer Curry", "https://cook.example/x", raw)
+    assert (recipe.image, recipe.calories) == ("https://cook.example/curry.jpg", 320)
